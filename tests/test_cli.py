@@ -48,12 +48,15 @@ class TestCLI:
             "modified_duration",
             "convexity",
             "dv01",
+            "dv01_per_100",
         }
         for row in valids:
             assert required_fields.issubset(row.keys())
 
         captured = capsys.readouterr()
         assert "ERROR" in captured.out or "InvalidMaturityError" in captured.out
+        assert "DV01(abs)" in captured.out
+        assert "DV01/100" in captured.out
 
     def test_c2_yield_to_clean_price_to_yield_roundtrip_via_cli(self, tmp_path: Path) -> None:
         base_bond = {
@@ -179,3 +182,4 @@ class TestCLI:
                 assert abs(Decimal(row["clean_per_100"]) - Decimal(row["clean"]) * scale) <= Decimal("1e-12")
                 assert abs(Decimal(row["dirty_per_100"]) - Decimal(row["dirty"]) * scale) <= Decimal("1e-24")
                 assert abs(Decimal(row["accrued_per_100"]) - Decimal(row["accrued"]) * scale) <= Decimal("1e-24")
+                assert abs(Decimal(row["dv01_per_100"]) - Decimal(row["dv01"]) * scale) <= Decimal("1e-24")

@@ -22,7 +22,8 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from bondengine.fast import BatchGrid, price_batch, yield_batch  # noqa: E402
-from bondengine.pricing import build_grid, price_from_yield  # noqa: E402
+from bondengine.precision import decimal_context  # noqa: E402
+from bondengine.pricing import build_grid, discounted_terms_from_grid, price_from_yield  # noqa: E402
 from bondengine.schedule import BondTermSheet  # noqa: E402
 
 _DAY_COUNTS = ("30/360 US", "30E/360", "ACT/360", "ACT/365F", "ACT/ACT ISDA")
@@ -124,6 +125,23 @@ def run_benchmark(quick: bool = False, output_path: Path | None = None) -> dict[
     exact_p99_us = float(np.percentile(exact_lat_arr, 99))
     exact_pricings_per_sec = sample_size / exact_total_s
 
+    # (b2) Baseline (i): Exact Decimal repricing with prebuilt CashFlowGrids reused
+    sample_grids = grids[:sample_size]
+    prebuilt_latencies_us: list[float] = []
+    t_prebuilt_start = time.perf_counter()
+    with decimal_context():
+        for g, y_dec in zip(sample_grids, sample_yields_dec):
+            ts = time.perf_counter()
+            terms = discounted_terms_from_grid(g, y_dec)
+            _ = sum((pv for _, _, pv in terms), Decimal("0")) - g.accrued
+            prebuilt_latencies_us.append((time.perf_counter() - ts) * 1e6)
+    prebuilt_total_s = time.perf_counter() - t_prebuilt_start
+    prebuilt_lat_arr = np.array(prebuilt_latencies_us, dtype=np.float64)
+    prebuilt_p50_us = float(np.percentile(prebuilt_lat_arr, 50))
+    prebuilt_p95_us = float(np.percentile(prebuilt_lat_arr, 95))
+    prebuilt_p99_us = float(np.percentile(prebuilt_lat_arr, 99))
+    prebuilt_pricings_per_sec = sample_size / prebuilt_total_s
+
     # (c) Fast path on same 300-bond sample + full N x S scenario grid
     _ = price_batch(sample_batch, sample_yields_f64)  # warmup
     sample_fast_times: list[float] = []
@@ -150,6 +168,20 @@ def run_benchmark(quick: bool = False, output_path: Path | None = None) -> dict[
     fast_pricings_per_sec = total_fast_pricings / fast_scenario_median_s
     fast_per_pricing_us = (fast_scenario_median_s / total_fast_pricings) * 1e6
     throughput_speedup = fast_pricings_per_sec / exact_pricings_per_sec
+    fast_speedup_vs_prebuilt_grid = prebuilt_total_s / sample_fast_median_s
+
+    # (c2) Baseline (ii): Fast path END-TO-END for one scenario (including grid preparation)
+    _ = price_batch(batch, base_yields_f64)  # warmup
+    one_scen_times: list[float] = []
+    for _ in range(n_reps):
+        ts = time.perf_counter()
+        _ = price_batch(batch, base_yields_f64)
+        one_scen_times.append(time.perf_counter() - ts)
+    one_scen_median_s = float(np.median(one_scen_times))
+    e2e_one_scenario_s = prep_total_s + one_scen_median_s
+    e2e_pricings_per_sec = n_bonds / e2e_one_scenario_s
+    e2e_per_pricing_us = (e2e_one_scenario_s / n_bonds) * 1e6
+    e2e_speedup_vs_exact = e2e_pricings_per_sec / exact_pricings_per_sec
 
     # (d) yield_batch on full N bonds
     clean_100, _, _ = price_batch(batch, base_yields_f64)
@@ -203,6 +235,15 @@ def run_benchmark(quick: bool = False, output_path: Path | None = None) -> dict[
             "p95_us": exact_p95_us,
             "p99_us": exact_p99_us,
         },
+        "exact_prebuilt_grid": {
+            "sample_size": sample_size,
+            "total_seconds": prebuilt_total_s,
+            "pricings_per_second": prebuilt_pricings_per_sec,
+            "p50_us": prebuilt_p50_us,
+            "p95_us": prebuilt_p95_us,
+            "p99_us": prebuilt_p99_us,
+            "fast_speedup_vs_prebuilt_grid": fast_speedup_vs_prebuilt_grid,
+        },
         "fast_path": {
             "same_sample_median_seconds": sample_fast_median_s,
             "same_sample_speedup": same_workload_speedup,
@@ -211,6 +252,15 @@ def run_benchmark(quick: bool = False, output_path: Path | None = None) -> dict[
             "pricings_per_second": fast_pricings_per_sec,
             "per_pricing_us": fast_per_pricing_us,
             "throughput_speedup": throughput_speedup,
+        },
+        "fast_path_end_to_end_1_scenario": {
+            "n_bonds": n_bonds,
+            "prep_seconds": prep_total_s,
+            "price_batch_median_seconds": one_scen_median_s,
+            "total_seconds": e2e_one_scenario_s,
+            "pricings_per_second": e2e_pricings_per_sec,
+            "per_pricing_us": e2e_per_pricing_us,
+            "speedup_vs_exact": e2e_speedup_vs_exact,
         },
         "yield_batch": {
             "n_bonds": n_bonds,
@@ -240,7 +290,9 @@ def _print_summary(results: dict[str, Any], out_file: Path) -> None:
     cfg = results["config"]
     prep = results["preparation"]
     ex = results["exact_engine"]
+    epg = results["exact_prebuilt_grid"]
     fp = results["fast_path"]
+    e2e = results["fast_path_end_to_end_1_scenario"]
     yb = results["yield_batch"]
     par = results["parity_sample_300"]
 
@@ -260,11 +312,22 @@ def _print_summary(results: dict[str, Any], out_file: Path) -> None:
         f"p50={ex['p50_us']:.1f} us, p95={ex['p95_us']:.1f} us, p99={ex['p99_us']:.1f} us"
     )
     print(
+        f"  (b2) Exact Decimal prebuilt-grid ({epg['sample_size']} bonds): "
+        f"{epg['total_seconds']:.4f} s | {epg['pricings_per_second']:.1f} pricings/s | "
+        f"p50={epg['p50_us']:.1f} us, p95={epg['p95_us']:.1f} us, p99={epg['p99_us']:.1f} us | "
+        f"fast speedup={epg['fast_speedup_vs_prebuilt_grid']:.1f}x"
+    )
+    print(
         f"  (c) Fast path ({fp['total_pricings']} pricings, median of {cfg['repetitions']}): "
         f"{fp['scenario_median_seconds']:.5f} s | {fp['pricings_per_second']:,.0f} pricings/s | "
         f"{fp['per_pricing_us']:.3f} us/pricing | "
         f"speedup={fp['same_sample_speedup']:.1f}x (same 300-bond sample), "
         f"{fp['throughput_speedup']:.1f}x (throughput)"
+    )
+    print(
+        f"  (c2) Fast path end-to-end 1 scenario ({e2e['n_bonds']} bonds, incl. grid prep): "
+        f"{e2e['total_seconds']:.4f} s | {e2e['pricings_per_second']:,.0f} pricings/s | "
+        f"{e2e['per_pricing_us']:.2f} us/pricing | speedup={e2e['speedup_vs_exact']:.1f}x vs exact"
     )
     print(
         f"  (d) yield_batch ({yb['n_bonds']} bonds, median of {cfg['repetitions']}): "

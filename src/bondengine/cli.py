@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from bondengine.exceptions import BondEngineError, InvalidTermSheetError
-from bondengine.precision import to_decimal
+from bondengine.precision import decimal_context, to_decimal
 from bondengine.pricing import price_from_yield, yield_from_price
 from bondengine.risk import risk_measures
 from bondengine.schedule import BondTermSheet
@@ -94,6 +94,9 @@ def _price_single_entry(raw: Any) -> dict[str, Any]:
         yield_out = str(y_solved)
         clean_per_100_out = str(clean_in)
 
+    with decimal_context():
+        dv01_per_100 = r_res.dv01 * (Decimal("100") / bond.face_value)
+
     return {
         "id": bond.id,
         "settlement_date": settlement.isoformat(),
@@ -108,6 +111,7 @@ def _price_single_entry(raw: Any) -> dict[str, Any]:
         "modified_duration": str(r_res.modified_duration),
         "convexity": str(r_res.convexity),
         "dv01": str(r_res.dv01),
+        "dv01_per_100": str(dv01_per_100),
     }
 
 
@@ -118,7 +122,8 @@ def _format_decimal(value: str, places: int = 6) -> str:
 def _print_results_table(results: list[dict[str, Any]]) -> None:
     header = (
         f"{'ID':<18} {'Settle':<10} {'Yield':>10} {'Clean/100':>11} "
-        f"{'Dirty/100':>11} {'Accr/100':>10} {'ModDur':>9} {'Conv':>9} {'DV01':>10}"
+        f"{'Dirty/100':>11} {'Accr/100':>10} {'ModDur':>9} {'Conv':>9} "
+        f"{'DV01(abs)':>11} {'DV01/100':>10}"
     )
     print(header)
     print("-" * len(header))
@@ -135,7 +140,8 @@ def _print_results_table(results: list[dict[str, Any]]) -> None:
             f"{_format_decimal(row['accrued_per_100'], 6):>10} "
             f"{_format_decimal(row['modified_duration'], 4):>9} "
             f"{_format_decimal(row['convexity'], 4):>9} "
-            f"{_format_decimal(row['dv01'], 6):>10}"
+            f"{_format_decimal(row['dv01'], 6):>11} "
+            f"{_format_decimal(row['dv01_per_100'], 6):>10}"
         )
 
 

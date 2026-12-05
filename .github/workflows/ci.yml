@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  docker-ci:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build and run container within 180s budget
+        run: |
+          start_ts=$(date +%s)
+          make run
+          end_ts=$(date +%s)
+          elapsed=$((end_ts - start_ts))
+          echo "make run duration: ${elapsed}s"
+          if [ "${elapsed}" -gt 180 ]; then
+            echo "ERROR: make run exceeded 180s limit (${elapsed}s)"
+            exit 1
+          fi
+
+      - name: Run test suite inside container
+        run: make test
+
+      - name: Verify byte-identical deterministic CLI output
+        run: |
+          docker run --rm yubi-bond-engine sh -c \
+            "python -m bondengine price --input data/sample_bonds.json --output /tmp/r1.json >/dev/null && \
+             python -m bondengine price --input data/sample_bonds.json --output /tmp/r2.json >/dev/null && \
+             cmp /tmp/r1.json /tmp/r2.json"
+
+      - name: Print quick benchmark output (demo)
+        run: docker run --rm yubi-bond-engine python -m bondengine demo
