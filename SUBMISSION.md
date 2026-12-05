@@ -2,14 +2,14 @@
 **Candidate Name:** Shubh Yadav  
 **Institution & Roll Identifier:** VIT Bhopal University | 23BAI10701  
 **GitHub Repository Link:** https://github.com/Shubh491/yubi-challenge-bond-pricing  
-**Target Commit Hash:** See repository `HEAD` *(frozen prior to Sunday, 5:00 PM IST)*
+**Target Commit Hash:** 55d9c9a2144b9e44eac483c840a04640e98e6675 *(verified code & CI freeze; final write-up at `HEAD`)*
 
 ---
 
 ### 1. Problem Definition
 Institutional bond pricing demands deterministic valuation, yield inversion, and analytical risk across heterogeneous term-sheet conventions (day-count bases, coupon frequencies, stubs, month-end rolls, and holiday calendars). The challenge requires exact monetary precision without float drift alongside high-throughput scenario repricing, proven via mathematical invariants.
 
-### 2. Solution Approach & Use Case
+### 2. Solution Approach with Use Case
 Users submit a JSON portfolio (`{"bonds": [...]}`) specifying either `yield` or `clean_price` per 100 face. The engine validates term sheets, generates backward-rolled schedules, builds yield-independent `CashFlowGrid`s once, evaluates price/yield/risk with the `Decimal` engine (`prec=28`, `ROUND_HALF_EVEN`), and emits deterministic JSON and tables.
 - **Trade-Off:** `decimal.Decimal` serves as the single source of truth for schedule prep, CLI pricing, and fallback solving, while `BatchGrid` flattens `CashFlowGrid`s into `numpy.float64` arrays for vectorized scenario repricing.
 
@@ -22,11 +22,12 @@ Users submit a JSON portfolio (`{"bonds": [...]}`) specifying either `yield` or 
 - **Pricing, Grid & Risk (`pricing.py`, `risk.py`):** `build_grid` computes accrued interest, $w = \text{yf}(s,b_0)/\text{yf}(n_0,b_0)$, $\tau_j = w+j$, and cash-flow amounts once per bond. Compound discounting $DF_j=(1+y/f)^{-\tau_j}$ applies to all periods (`f=1` for zero-coupon). `yield_from_price` uses domain bracketing and safeguarded Newton-Raphson with analytical $dP/dy$ and bisection fallback (`|step| < 1e-16`, max 200 iterations). `risk_measures` computes Macaulay/modified duration (price elasticity $-(1/P)(dP/dy)$), convexity, and DV01 on dirty price.
 - **Fast Path (`fast.py`):** `BatchGrid.from_grids` packs variable-length schedules into flat `float64` arrays (`tau`, `amount`, `bond_index`) aggregated via `np.bincount`; `yield_batch` delegates unconverged items to `Decimal` `solve_yield_from_grid`.
 
-### 5. Invariants & Edge Conditions
+### 5. Invariants, Concurrency & Edge Conditions
 Verified across 111 tests (unit, hand-calculated reference, CLI, and `hypothesis` property suites):
 - `I1`–`I4`: `price(yield(price))` round-trips within `1e-10/100` (`yield` `<= 1e-12`); strict yield monotonicity; exact `30/360` par pricing on coupon dates; `dirty == clean + accrued` (`0 <= accrued < coupon`).
 - `I5`–`I9`: Undiscounted regular cash flows equal `face + n * coupon`; bit-identical determinism; finite-difference duration/convexity parity (`1e-6`/`1e-5` rel. tol.); `float64`/`Decimal` parity `<= 1e-8/100`; typed `BondEngineError` hierarchy on invalid inputs.
-- **Edge Cases:** Leap years `2000`/`2024`/`2100`, Feb-end `30/360`, `ACT/ACT ISDA` year splits, short first stubs, zero-coupon, negative yields, and `max_iter=1` fallback.
+- **Concurrency & Isolation:** All domain structures are frozen/immutable and Decimal math runs in isolated `decimal.localcontext()`, enabling race-free concurrent pricing.
+- **Edge Cases:** Leap years `2000`/`2024`/`2100`, Feb-end `30/360`, `ACT/ACT ISDA` year splits, short first stubs, zero-coupon, `-150%`/`+500%` yields, `datetime` rejection, and `max_iter=1` fallback.
 
 ### 6. Empirical Benchmarks & Performance Metrics
 Full run (`benchmarks/run_benchmark.py`, `N=2000` mixed bonds, `S=200` scenarios, seed `20261205`, median of 5 after warmup; Python `3.13.14`, NumPy `2.5.5`, Windows 11, 8 CPUs):
@@ -42,6 +43,6 @@ Full run (`benchmarks/run_benchmark.py`, `N=2000` mixed bonds, `S=200` scenarios
 - **Trade-Offs:** No `ACT/ACT ICMA` yet; compound final-period discounting; `BatchGrid` fails whole-batch on infeasible targets (CLI isolates per bond).
 - **10x Bottleneck (`N=20,000, S=2,000`):** Scenario math scales linearly (`~1 s`), while serial `Decimal` `build_grid` prep (`~0.2 ms/bond`, `~4.2 s` at `10x`) dominates one-off runs. **Remediation:** cache immutable `CashFlowGrid`s, parallelize `build_grid` across processes, and persist pre-packed `BatchGrid` arrays.
 
-### 8. AI Assistance Audit Log
+### 8. AI Assistance Audit Log (Mandatory)
 - **Tools:** Gemini 4 Hydrogen via Google Antigravity (code generation); Claude by Anthropic (architecture and review).
 - **Defects Fixed (`AI_LOG.md`):** (1) Backward roll clamped day-of-month without snapping month-end maturities (`28`/`29`/`30`) to month-ends—added `end_of_month` flag; (2) regular coupons ignored `ACT` day counts—updated to `year_fraction`-consistent coupons; (3) omitted standalone `dv01_per_100` test—added multi-face test (`111` total tests passing).
