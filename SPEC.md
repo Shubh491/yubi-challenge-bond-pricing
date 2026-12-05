@@ -5,7 +5,7 @@
 - **Reference Monetary Arithmetic:** All money, coupon, year-fraction, and pricing math in the reference path uses Python's `decimal.Decimal` inside a local context configured with:
   - `prec = 28`
   - `rounding = decimal.ROUND_HALF_EVEN`
-- **Fast Path (Planned Phase):** A vectorized `numpy.float64` path will be added in a subsequent phase and cross-validated against the `Decimal` path within `1e-8` per `100` face value (`I8`).
+- **Fast Path:** A vectorized `numpy.float64` path (`bondengine.fast`) is implemented and validated against the `Decimal` path within `1e-8` per `100` face (`I8`).
 - **Determinism:** No wall-clock calls (`datetime.now`, `date.today`, `time.time`) in engine logic; no unseeded randomness.
 - **No Hard-Coding / Lookup Tables:** All day-count rules, leap-year logic, schedule generation, and numerical solvers are implemented from first principles.
 
@@ -182,7 +182,7 @@ The full pricing engine must satisfy all of the following invariants:
 
 - **I1:** `price(yield(price))` round-trips within `1e-10`.
 - **I2:** `price` is strictly decreasing in `yield`.
-- **I3:** Par bond: `yield == coupon_rate` on a coupon date $\implies$ `clean_price == face_value`.
+- **I3:** Par bond under `30/360 US` or `30E/360`: `yield == coupon_rate` on a coupon date implies `clean_price == face_value` exactly. Under ACT conventions the result is close to, but not identically, the face value (see section 5.2).
 - **I4:** `dirty_price == clean_price + accrued`, and `0 <= accrued < one_coupon_payment`.
 - **I5:** Total undiscounted cash flows `== face_value + n * coupon` (for regular schedules without stubs; adjusted appropriately for stubs).
 - **I6:** Identical input produces bit-identical output.
@@ -196,3 +196,5 @@ The full pricing engine must satisfy all of the following invariants:
 
 - **No `ACT/ACT ICMA` yet:** Only `30/360 US`, `30E/360`, `ACT/360`, `ACT/365F`, and `ACT/ACT ISDA` are currently implemented.
 - **Feb-end `30/360` handling:** Handled by period-proportional accrual (`year_fraction(a0, s) / year_fraction(a0, b0)`), and note that under `30/360 US` / `30E/360`, settling on the 30th of a 31-day month when `accrual_end` is the 31st yields `year_fraction(a0, s) == year_fraction(a0, b0)` (`accrued == coupon_amount`, `w == 0`).
+- **No per-item error isolation in batch fast path:** The batch fast path has no per-item error isolation: if one bond's target price is infeasible, the exact fallback raises and the whole batch call raises. The CLI is unaffected because it prices each bond individually with the exact engine.
+- **Grid preparation dominates one-off pricing:** Schedule and grid preparation in the exact `Decimal` engine (about 0.2 ms per bond, measured) dominates the cost of one-off pricing; repricing a prepared portfolio is about three orders of magnitude faster.
