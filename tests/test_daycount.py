@@ -84,6 +84,14 @@ class TestDayCountRegistryAndErrors:
             get_day_count_convention("UNKNOWN/360")
         assert isinstance(exc_info.value, BondEngineError)
 
+    def test_datetime_input_rejected(self) -> None:
+        from datetime import datetime
+
+        with pytest.raises(InvalidDateRangeError):
+            day_count(datetime(2024, 1, 1), date(2024, 2, 1), "ACT/365F")
+        with pytest.raises(InvalidDateRangeError):
+            year_fraction(date(2024, 1, 1), datetime(2024, 2, 1), "ACT/ACT ISDA")
+
 
 class TestThirty360US:
     def test_feb_eom_both_dates_leap_to_nonleap(self) -> None:

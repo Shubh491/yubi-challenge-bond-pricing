@@ -244,3 +244,20 @@ class TestFastPathEdgeCasesAndValidation:
         for bad_p in (0.0, -10.0, np.nan, np.inf):
             with pytest.raises(PriceOutOfRangeError):
                 yield_batch(batch, np.array([bad_p], dtype=np.float64))
+
+    def test_extreme_negative_and_high_yield_batch_roundtrip(self) -> None:
+        b_semi = BondTermSheet(
+            id="EXTREME-SEMI",
+            face_value=Decimal("100"),
+            coupon_rate=Decimal("0.06"),
+            frequency=2,
+            issue_date=date(2024, 1, 15),
+            maturity_date=date(2026, 1, 15),
+            day_count="ACT/365F",
+        )
+        s = date(2024, 6, 1)
+        batch = BatchGrid.from_grids([build_grid(b_semi, s)] * 3)
+        y_arr = np.array([-0.50, -1.50, 3.00], dtype=np.float64)
+        clean_100, _, _ = price_batch(batch, y_arr)
+        y_back, _, _ = yield_batch(batch, clean_100)
+        assert np.all(np.abs(y_back - y_arr) <= 1e-9)

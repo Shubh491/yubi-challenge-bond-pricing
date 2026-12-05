@@ -2,7 +2,7 @@
 **Candidate Name:** Shubh Yadav  
 **Institution & Roll Identifier:** VIT Bhopal University | 23BAI10701  
 **GitHub Repository Link:** https://github.com/Shubh491/yubi-challenge-bond-pricing  
-**Target Commit Hash:** 3ecca83006c248d59d2476d164b43c7bf780426c *(code & CI freeze; final docs commit at `HEAD`)*
+**Target Commit Hash:** See repository `HEAD` *(frozen prior to Sunday, 5:00 PM IST)*
 
 ---
 
@@ -19,11 +19,11 @@ Users submit a JSON portfolio (`{"bonds": [...]}`) specifying either `yield` or 
 
 ### 4. System Architecture & Technical Approach
 - **Calendar & Schedule (`daycount.py`, `schedule.py`):** First-principles `30/360 US`, `30E/360`, `ACT/360`, `ACT/365F`, and `ACT/ACT ISDA`. Schedules roll backward from `maturity_date` in `12/frequency` month steps (supporting `end_of_month` snapping and short first stubs), adjusting **payment dates only** (`none`, `following`, `modified_following`) while preserving unadjusted accrual dates for discounting.
-- **Pricing, Grid & Risk (`pricing.py`, `risk.py`):** `build_grid` computes accrued interest, $w = \text{yf}(s,b_0)/\text{yf}(n_0,b_0)$, $\tau_j = w+j$, and cash-flow amounts once per bond. Compound discounting $DF_j=(1+y/f)^{-\tau_j}$ applies to all periods (`f=1` for zero-coupon). `yield_from_price` uses domain bracketing and safeguarded Newton-Raphson with analytical $dP/dy$ and bisection fallback (`|step| < 1e-16`, max 200 iterations). `risk_measures` computes Macaulay/modified duration, convexity, and DV01 on dirty price.
+- **Pricing, Grid & Risk (`pricing.py`, `risk.py`):** `build_grid` computes accrued interest, $w = \text{yf}(s,b_0)/\text{yf}(n_0,b_0)$, $\tau_j = w+j$, and cash-flow amounts once per bond. Compound discounting $DF_j=(1+y/f)^{-\tau_j}$ applies to all periods (`f=1` for zero-coupon). `yield_from_price` uses domain bracketing and safeguarded Newton-Raphson with analytical $dP/dy$ and bisection fallback (`|step| < 1e-16`, max 200 iterations). `risk_measures` computes Macaulay/modified duration (price elasticity $-(1/P)(dP/dy)$), convexity, and DV01 on dirty price.
 - **Fast Path (`fast.py`):** `BatchGrid.from_grids` packs variable-length schedules into flat `float64` arrays (`tau`, `amount`, `bond_index`) aggregated via `np.bincount`; `yield_batch` delegates unconverged items to `Decimal` `solve_yield_from_grid`.
 
 ### 5. Invariants & Edge Conditions
-Verified across 104 tests (unit, hand-calculated reference, CLI, and `hypothesis` property suites):
+Verified across 111 tests (unit, hand-calculated reference, CLI, and `hypothesis` property suites):
 - `I1`–`I4`: `price(yield(price))` round-trips within `1e-10/100` (`yield` `<= 1e-12`); strict yield monotonicity; exact `30/360` par pricing on coupon dates; `dirty == clean + accrued` (`0 <= accrued < coupon`).
 - `I5`–`I9`: Undiscounted regular cash flows equal `face + n * coupon`; bit-identical determinism; finite-difference duration/convexity parity (`1e-6`/`1e-5` rel. tol.); `float64`/`Decimal` parity `<= 1e-8/100`; typed `BondEngineError` hierarchy on invalid inputs.
 - **Edge Cases:** Leap years `2000`/`2024`/`2100`, Feb-end `30/360`, `ACT/ACT ISDA` year splits, short first stubs, zero-coupon, negative yields, and `max_iter=1` fallback.
@@ -36,7 +36,7 @@ Full run (`benchmarks/run_benchmark.py`, `N=2000` mixed bonds, `S=200` scenarios
 - **Fast End-to-End (1 scenario, `2000` bonds):** `0.4615 s` (`4,334` pricings/s, `4.0x` vs. exact).
 - **`yield_batch` (`2000` bonds):** `0.03326 s` (`60,133` solves/s, `fallback=0`).
 - **Parity (`300` bonds):** max `|float64 - Decimal|/100 = 4.832e-13`.
-- **CI:** `104 passed` locally; GitHub Actions Ubuntu Docker CI (`make run`, `make test`, `cmp`, `demo`) passed green.
+- **CI:** `111 passed` locally; GitHub Actions Ubuntu Docker CI (`make run`, `make test`, `cmp`, `demo`) passed green.
 
 ### 7. Trade-Off Analysis & Scalability Limits
 - **Trade-Offs:** No `ACT/ACT ICMA` yet; compound final-period discounting; `BatchGrid` fails whole-batch on infeasible targets (CLI isolates per bond).
@@ -44,4 +44,4 @@ Full run (`benchmarks/run_benchmark.py`, `N=2000` mixed bonds, `S=200` scenarios
 
 ### 8. AI Assistance Audit Log
 - **Tools:** Gemini 4 Hydrogen via Google Antigravity (code generation); Claude by Anthropic (architecture and review).
-- **Defects Fixed (`AI_LOG.md`):** (1) Backward roll clamped day-of-month without snapping month-end maturities (`28`/`29`/`30`) to month-ends—added `end_of_month` flag; (2) regular coupons ignored `ACT` day counts—updated to `year_fraction`-consistent coupons; (3) omitted standalone `dv01_per_100` test—added multi-face test (`104 passed`).
+- **Defects Fixed (`AI_LOG.md`):** (1) Backward roll clamped day-of-month without snapping month-end maturities (`28`/`29`/`30`) to month-ends—added `end_of_month` flag; (2) regular coupons ignored `ACT` day counts—updated to `year_fraction`-consistent coupons; (3) omitted standalone `dv01_per_100` test—added multi-face test (`111` total tests passing).

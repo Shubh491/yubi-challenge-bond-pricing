@@ -169,8 +169,7 @@ class Schedule:
     unadjusted_dates: tuple[date, ...]
     payment_dates: tuple[date, ...]
 
-    def current_period(self, settlement_date: date) -> CouponPeriod:
-        """Return the accrual period containing *settlement_date* (accrual_start <= settlement < accrual_end)."""
+    def _validate_settlement_date(self, settlement_date: date) -> None:
         _validate_plain_date(settlement_date, "settlement_date")
         if settlement_date < self.issue_date:
             raise InvalidDateRangeError(
@@ -180,6 +179,10 @@ class Schedule:
             raise InvalidMaturityError(
                 f"maturity_date ({self.maturity_date}) must be strictly after settlement_date ({settlement_date})"
             )
+
+    def current_period(self, settlement_date: date) -> CouponPeriod:
+        """Return the accrual period containing *settlement_date* (accrual_start <= settlement < accrual_end)."""
+        self._validate_settlement_date(settlement_date)
         for period in self.periods:
             if period.accrual_start <= settlement_date < period.accrual_end:
                 return period
@@ -187,15 +190,7 @@ class Schedule:
 
     def remaining_cash_flows(self, settlement_date: date) -> tuple[CashFlow, ...]:
         """Return future cash flows for periods ending strictly after *settlement_date*."""
-        _validate_plain_date(settlement_date, "settlement_date")
-        if settlement_date < self.issue_date:
-            raise InvalidDateRangeError(
-                f"settlement_date ({settlement_date}) cannot precede issue_date ({self.issue_date})"
-            )
-        if settlement_date >= self.maturity_date:
-            raise InvalidMaturityError(
-                f"maturity_date ({self.maturity_date}) must be strictly after settlement_date ({settlement_date})"
-            )
+        self._validate_settlement_date(settlement_date)
         return tuple(
             CashFlow(period.payment_date, period.total_amount)
             for period in self.periods

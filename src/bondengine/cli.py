@@ -12,7 +12,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from bondengine.exceptions import BondEngineError, InvalidTermSheetError
+from bondengine.exceptions import InvalidTermSheetError
 from bondengine.precision import decimal_context, to_decimal
 from bondengine.pricing import price_from_yield, yield_from_price
 from bondengine.risk import risk_measures
@@ -173,8 +173,6 @@ def run_price_command(input_path: Path, output_path: Path) -> int:
             bond_id = str(bond_id)
         try:
             results.append(_price_single_entry(entry))
-        except BondEngineError as exc:
-            results.append({"id": bond_id, "error": f"{type(exc).__name__}: {exc}"})
         except Exception as exc:
             results.append({"id": bond_id, "error": f"{type(exc).__name__}: {exc}"})
 

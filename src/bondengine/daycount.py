@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 
 from bondengine.exceptions import InvalidDateRangeError, InvalidDayCountError
@@ -31,7 +31,12 @@ def _is_last_day_of_february(d: date) -> bool:
 
 
 def _validate_date_order(d1: date, d2: date) -> None:
-    if not isinstance(d1, date) or not isinstance(d2, date):
+    if (
+        not isinstance(d1, date)
+        or isinstance(d1, datetime)
+        or not isinstance(d2, date)
+        or isinstance(d2, datetime)
+    ):
         raise InvalidDateRangeError("d1 and d2 must be datetime.date instances")
     if d1 > d2:
         raise InvalidDateRangeError(f"Start date {d1} must not be after end date {d2}")

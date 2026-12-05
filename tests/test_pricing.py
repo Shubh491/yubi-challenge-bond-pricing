@@ -144,6 +144,41 @@ class TestReferencePricing:
         y_solved = yield_from_price(bond, settlement, res.clean_per_100)
         assert abs(y_solved - y) <= Decimal("1e-12")
 
+    @pytest.mark.parametrize(
+        "freq,coupon,y_target",
+        [
+            (2, Decimal("0.06"), Decimal("-0.50")),
+            (2, Decimal("0.06"), Decimal("-1.50")),
+            (2, Decimal("0.06"), Decimal("5.00")),
+            (0, Decimal("0"), Decimal("-0.50")),
+        ],
+    )
+    def test_extreme_negative_and_high_yield_roundtrip(
+        self,
+        freq: int,
+        coupon: Decimal,
+        y_target: Decimal,
+    ) -> None:
+        bond = _make_bond(
+            face_value=Decimal("100"),
+            coupon_rate=coupon,
+            frequency=freq,
+            issue_date=date(2024, 1, 15),
+            maturity_date=date(2026, 1, 15),
+            day_count="ACT/365F",
+        )
+        settlement = date(2024, 6, 1)
+        res = price_from_yield(bond, settlement, y_target)
+        y_solved = yield_from_price(bond, settlement, res.clean_per_100)
+        assert abs(y_solved - y_target) <= Decimal("1e-12")
+
+    def test_datetime_settlement_rejected(self) -> None:
+        from datetime import datetime
+
+        bond = _make_bond()
+        with pytest.raises(InvalidSettlementError):
+            price_from_yield(bond, datetime(2024, 6, 1), Decimal("0.05"))
+
 
 class TestInvalidInputsR8:
     def test_r8_invalid_settlement_dates(self) -> None:

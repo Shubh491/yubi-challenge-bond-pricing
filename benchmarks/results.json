@@ -14,49 +14,49 @@
     "cpu_count": 8
   },
   "preparation": {
-    "build_grids_seconds": 0.4173709999959101,
-    "pack_batch_seconds": 0.043621800003165845,
-    "total_seconds": 0.46099279999907594
+    "build_grids_seconds": 0.36395099999936065,
+    "pack_batch_seconds": 0.038453900000604335,
+    "total_seconds": 0.402404899999965
   },
   "exact_engine": {
     "sample_size": 300,
-    "total_seconds": 0.27749760000006063,
-    "pricings_per_second": 1081.0904310521405,
-    "p50_us": 508.79999980679713,
-    "p95_us": 2993.560000322759,
-    "p99_us": 5273.7740021984755
+    "total_seconds": 0.2754743999976199,
+    "pricings_per_second": 1089.0304144508236,
+    "p50_us": 482.300001749536,
+    "p95_us": 3159.2649949743673,
+    "p99_us": 5021.517003115146
   },
   "exact_prebuilt_grid": {
     "sample_size": 300,
-    "total_seconds": 0.2022863999955007,
-    "pricings_per_second": 1483.0458202166467,
-    "p50_us": 333.64999762852676,
-    "p95_us": 2081.9049950659983,
-    "p99_us": 4223.974996421018,
-    "fast_speedup_vs_prebuilt_grid": 2182.161809997668
+    "total_seconds": 0.21291119999659713,
+    "pricings_per_second": 1409.0381342305843,
+    "p50_us": 333.79999877070077,
+    "p95_us": 2295.000001686276,
+    "p99_us": 4407.879995487745,
+    "fast_speedup_vs_prebuilt_grid": 2161.5350120924936
   },
   "fast_path": {
-    "same_sample_median_seconds": 9.270000009564683e-05,
-    "same_sample_speedup": 2993.5016150349697,
+    "same_sample_median_seconds": 9.850000060396269e-05,
+    "same_sample_speedup": 2796.6943990712775,
     "total_pricings": 400000,
-    "scenario_median_seconds": 0.09896180000214372,
-    "pricings_per_second": 4041963.666701042,
-    "per_pricing_us": 0.2474045000053593,
-    "throughput_speedup": 3738.784055989947
+    "scenario_median_seconds": 0.10251689999859082,
+    "pricings_per_second": 3901795.7039814736,
+    "per_pricing_us": 0.25629224999647704,
+    "throughput_speedup": 3582.816101558625
   },
   "fast_path_end_to_end_1_scenario": {
     "n_bonds": 2000,
-    "prep_seconds": 0.46099279999907594,
-    "price_batch_median_seconds": 0.0004894000012427568,
-    "total_seconds": 0.4614822000003187,
-    "pricings_per_second": 4333.861631063167,
-    "per_pricing_us": 230.74110000015935,
-    "speedup_vs_exact": 4.008787337841256
+    "prep_seconds": 0.402404899999965,
+    "price_batch_median_seconds": 0.0004998000003979541,
+    "total_seconds": 0.40290470000036294,
+    "pricings_per_second": 4963.953014194668,
+    "per_pricing_us": 201.45235000018147,
+    "speedup_vs_exact": 4.558139927338844
   },
   "yield_batch": {
     "n_bonds": 2000,
-    "median_seconds": 0.033259499999985565,
-    "solves_per_second": 60133.19502701087,
+    "median_seconds": 0.034036000004562084,
+    "solves_per_second": 58761.31154459766,
     "n_fallback": 0
   },
   "parity_sample_300": {
