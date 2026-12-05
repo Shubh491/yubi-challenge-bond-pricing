@@ -183,3 +183,30 @@ class TestCLI:
                 assert abs(Decimal(row["dirty_per_100"]) - Decimal(row["dirty"]) * scale) <= Decimal("1e-24")
                 assert abs(Decimal(row["accrued_per_100"]) - Decimal(row["accrued"]) * scale) <= Decimal("1e-24")
                 assert abs(Decimal(row["dv01_per_100"]) - Decimal(row["dv01"]) * scale) <= Decimal("1e-24")
+
+    def test_c7_dv01_per_100_equals_dv01_scaled_for_distinct_face_values(self, tmp_path: Path) -> None:
+        out_path = tmp_path / "results.json"
+        assert cli_main(["price", "--input", str(SAMPLE_BONDS_PATH), "--output", str(out_path)]) == 0
+
+        inputs_by_id = {
+            b["id"]: b for b in json.loads(SAMPLE_BONDS_PATH.read_text(encoding="utf-8"))["bonds"]
+        }
+        results_by_id = {
+            r["id"]: r for r in json.loads(out_path.read_text(encoding="utf-8"))["results"]
+        }
+
+        target_ids = ("GILT-ACT365F", "US-30360-PAR", "HOL-MOD-FOLLOWING", "MM-ACT360")
+        distinct_faces: set[Decimal] = set()
+
+        with decimal_context():
+            for bond_id in target_ids:
+                face = Decimal(str(inputs_by_id[bond_id]["face_value"]))
+                distinct_faces.add(face)
+                row = results_by_id[bond_id]
+                dv01_abs = Decimal(row["dv01"])
+                dv01_100 = Decimal(row["dv01_per_100"])
+                expected = dv01_abs * (Decimal("100") / face)
+                assert dv01_100 == expected
+                assert abs(dv01_100 - (dv01_abs / face) * Decimal("100")) <= Decimal("1e-24")
+
+        assert len(distinct_faces) >= 3
