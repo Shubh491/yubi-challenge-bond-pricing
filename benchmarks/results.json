@@ -1,0 +1,50 @@
+{
+  "mode": "quick",
+  "config": {
+    "n_bonds": 300,
+    "n_scenarios": 50,
+    "sample_size": 300,
+    "repetitions": 5,
+    "seed": 20261205
+  },
+  "environment": {
+    "python_version": "3.13.14",
+    "numpy_version": "2.5.5",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "cpu_count": 8
+  },
+  "preparation": {
+    "build_grids_seconds": 0.060667099998681806,
+    "pack_batch_seconds": 0.005151600002136547,
+    "total_seconds": 0.06581870000081835
+  },
+  "exact_engine": {
+    "sample_size": 300,
+    "total_seconds": 0.2974781000011717,
+    "pricings_per_second": 1008.4775988512041,
+    "p50_us": 519.3999986659037,
+    "p95_us": 3473.514997676833,
+    "p99_us": 5946.457999452831
+  },
+  "fast_path": {
+    "same_sample_median_seconds": 0.00013490000128513202,
+    "same_sample_speedup": 2205.1749234042313,
+    "total_pricings": 15000,
+    "scenario_median_seconds": 0.00527910000164411,
+    "pricings_per_second": 2841393.418447924,
+    "per_pricing_us": 0.35194000010960735,
+    "throughput_speedup": 2817.5077182524087
+  },
+  "yield_batch": {
+    "n_bonds": 300,
+    "median_seconds": 0.0031054999999469146,
+    "solves_per_second": 96602.80148289428,
+    "n_fallback": 0
+  },
+  "parity_sample_300": {
+    "max_abs_clean_per_100_diff": 4.831690603168681e-13,
+    "max_abs_dirty_per_100_diff": 4.831690603168681e-13,
+    "max_abs_accrued_per_100_diff": 8.881784197001252e-16,
+    "max_abs_diff": 4.831690603168681e-13
+  }
+}

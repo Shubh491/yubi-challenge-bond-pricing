@@ -160,7 +160,23 @@ Evaluated on dirty price $P$ using $f = \text{frequency}$ (or $f = 1$, $\tau = t
 
 ---
 
-## 7. System Invariants (`I1`–`I9`)
+## 7. CLI JSON Input & Output Format
+
+### 7.1 Input Format
+The CLI accepts a UTF-8 JSON object `{"bonds": [ ... ]}` where each bond object contains:
+- Required fields: `id` (`str`), `face_value` (str/number), `coupon_rate` (str/number), `frequency` (`int` in `{0, 1, 2, 4, 12}`), `issue_date` (`YYYY-MM-DD`), `maturity_date` (`YYYY-MM-DD`), `day_count`, `settlement_date` (`YYYY-MM-DD`), and **exactly one** of `"yield"` or `"clean_price"` (per 100 face).
+- Optional fields: `business_day_convention` (default `"none"`), `holidays` (default `[]`), `end_of_month` (default `true`).
+- Numeric inputs are parsed into `Decimal` via `str()` / string parsing so no binary float rounding enters.
+
+### 7.2 Output & Error Semantics
+- Evaluates each bond using the exact `Decimal` engine (`price_from_yield` / `yield_from_price` and `risk_measures`), writes deterministic JSON (`{"results": [...]}` with LF line endings), and prints a summary table.
+- If `"yield"` is supplied, prices and risk are computed and `"yield"` is echoed; if `"clean_price"` is supplied, the yield is solved and `"clean_per_100"` is echoed.
+- Per-bond errors are isolated: invalid entries emit `{"id": ..., "error": "<TypedError>: <message>"}` without aborting remaining bonds (exit code `0`).
+- Unreadable files, invalid JSON syntax, or missing top-level `"bonds"` list return exit code `2` with a clear message on `stderr`.
+
+---
+
+## 8. System Invariants (`I1`–`I9`)
 
 The full pricing engine must satisfy all of the following invariants:
 
@@ -176,7 +192,7 @@ The full pricing engine must satisfy all of the following invariants:
 
 ---
 
-## 8. Known Limitations
+## 9. Known Limitations
 
 - **No `ACT/ACT ICMA` yet:** Only `30/360 US`, `30E/360`, `ACT/360`, `ACT/365F`, and `ACT/ACT ISDA` are currently implemented.
 - **Feb-end `30/360` handling:** Handled by period-proportional accrual (`year_fraction(a0, s) / year_fraction(a0, b0)`), and note that under `30/360 US` / `30E/360`, settling on the 30th of a 31-day month when `accrual_end` is the 31st yields `year_fraction(a0, s) == year_fraction(a0, b0)` (`accrued == coupon_amount`, `w == 0`).
