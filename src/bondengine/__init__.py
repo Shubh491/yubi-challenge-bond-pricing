@@ -21,10 +21,20 @@ from bondengine.exceptions import (
     InvalidDayCountError,
     InvalidFrequencyError,
     InvalidMaturityError,
+    InvalidSettlementError,
     InvalidTermSheetError,
     InvalidYieldError,
+    PriceOutOfRangeError,
+    YieldSolverError,
 )
 from bondengine.precision import DECIMAL_PRECISION, DECIMAL_ROUNDING, decimal_context
+from bondengine.pricing import (
+    PriceResult,
+    compute_accrued_interest,
+    price_from_yield,
+    yield_from_price,
+)
+from bondengine.risk import RiskResult, risk_measures
 from bondengine.schedule import (
     BondTermSheet,
     CashFlow,
@@ -52,12 +62,18 @@ __all__ = [
     "InvalidDayCountError",
     "InvalidFrequencyError",
     "InvalidMaturityError",
+    "InvalidSettlementError",
     "InvalidTermSheetError",
     "InvalidYieldError",
+    "PriceOutOfRangeError",
+    "PriceResult",
+    "RiskResult",
     "Schedule",
     "THIRTY_360_US",
     "THIRTY_E_360",
+    "YieldSolverError",
     "adjust_business_day",
+    "compute_accrued_interest",
     "day_count",
     "days_in_month",
     "decimal_context",
@@ -66,6 +82,9 @@ __all__ = [
     "get_day_count_convention",
     "is_business_day",
     "is_leap_year",
+    "price_from_yield",
+    "risk_measures",
     "subtract_months",
     "year_fraction",
+    "yield_from_price",
 ]

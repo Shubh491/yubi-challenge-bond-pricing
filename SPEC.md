@@ -104,7 +104,49 @@ Business-day conventions are applied to **payment dates only**. Unadjusted accru
 
 ---
 
-## 5. System Invariants (`I1`–`I9`)
+## 5. Accrued Interest, Pricing, Yield Solver, and Risk Measures
+
+### 5.1 Settlement & Yield Domains
+- **Settlement:** Must be a plain `datetime.date` satisfying `issue_date <= s < maturity_date`; otherwise `InvalidSettlementError` is raised.
+- **Yield:** Must be a finite `Decimal` strictly greater than `-frequency` for coupon bonds (`y > -f`) or strictly greater than `-1` for zero-coupon bonds (`y > -1`); otherwise `InvalidYieldError` is raised.
+
+### 5.2 Discounting & Accrued Interest Convention
+Let $P_0$ be the current accrual period containing settlement $s$ (`a0 = P0.accrual_start`, `b0 = P0.accrual_end`, `n0 = P0.notional_start`), and let remaining periods $j = 0, \dots, m - 1$ be those with `accrual_end > s`.
+
+- **Unadjusted Accrual Dates Convention:** Discount exponents $\tau_j$ and accrued interest fractions use the **unadjusted accrual dates** (`accrual_start`, `accrual_end`, `notional_start`). Business-day convention adjustment affects **payment dates only**.
+- **Coupon Bonds ($f \ge 1$):**
+  - Fractional first-period exponent:
+    $$w = \frac{\text{year\_fraction}(s, b_0)}{\text{year\_fraction}(n_0, b_0)}$$
+  - Period exponent: $\tau_j = w + j$ (in coupon periods).
+  - Discount factor: $DF_j = (1 + y / f)^{-\tau_j}$, applied uniformly to **all** remaining periods including the final period (compound formula throughout; no simple-interest final-period special case).
+  - Dirty price: $P_{\text{dirty}} = \sum_{j=0}^{m-1} \text{total\_amount}_j \cdot DF_j$.
+- **Zero-Coupon Bonds ($f = 0$):**
+  - Annual compounding with $t = \text{year\_fraction}(s, \text{maturity\_date})$:
+    $$P_{\text{dirty}} = \text{face\_value} \cdot (1 + y)^{-t}$$
+- **Accrued Interest:**
+  - `0` for zero-coupon bonds and when $s == a_0$.
+  - Otherwise: $\text{accrued} = \text{coupon\_amount}(P_0) \cdot \frac{\text{year\_fraction}(a_0, s)}{\text{year\_fraction}(a_0, b_0)}$.
+- **Clean Price & Per-100 Scaling:**
+  - $\text{clean} = \text{dirty} - \text{accrued}$.
+  - Per-100 values: $\text{amount} / \text{face\_value} \times 100$.
+- **ACT Day-Count Par Pricing Note:** Under `ACT/360`, `ACT/365F`, and `ACT/ACT ISDA`, coupon payments scale with period day count (`face * rate * year_fraction`), so a par-coupon bond (`y == coupon_rate`) on a coupon date prices close to `100` (e.g., within `0.1` per `100` face for `ACT/365F`) rather than identically `100.0`, because semi-annual periods differ slightly in calendar length (e.g., 181 vs. 184 days).
+
+### 5.3 Yield Solver (`yield_from_price`)
+- Target dirty price: $\text{dirty\_target} = (\text{clean\_per\_100} / 100) \cdot \text{face\_value} + \text{accrued}$ (requires finite positive `clean_price_per_100`, else `PriceOutOfRangeError`).
+- Brackets the root $(lo, hi)$ with lower bound just above the domain limit (`-f` or `-1`) and upper bound found by doubling from `1.0` up to a cap (`1e9`). Raises `PriceOutOfRangeError` if the target is not achievable inside the domain.
+- Solves $P_{\text{dirty}}(y) - \text{dirty\_target} = 0$ via safeguarded Newton-Raphson using the analytical derivative $dP_{\text{dirty}}/dy$, falling back to bisection whenever a Newton step leaves `(lo, hi)`.
+- Terminates when `|step| < 1e-16`; raises `YieldSolverError` if not converged within `200` iterations.
+
+### 5.4 Risk Measures (`risk_measures`)
+Evaluated on dirty price $P$ using $f = \text{frequency}$ (or $f = 1$, $\tau = t$ for zero-coupon):
+- $\text{Macaulay Duration} = \frac{1}{f} \frac{\sum_j \tau_j \cdot PV_j}{P}$
+- $\text{Modified Duration} = \frac{\text{Macaulay Duration}}{1 + y / f}$
+- $\text{Convexity} = \frac{1}{f^2 (1 + y / f)^2} \frac{\sum_j \tau_j (\tau_j + 1) \cdot PV_j}{P}$
+- $\text{DV01} = \text{Modified Duration} \cdot P \cdot 0.0001$ (price change per 1 bp, in absolute amount terms)
+
+---
+
+## 6. System Invariants (`I1`–`I9`)
 
 The full pricing engine must satisfy all of the following invariants:
 
@@ -117,3 +159,10 @@ The full pricing engine must satisfy all of the following invariants:
 - **I7:** Modified duration and convexity match finite-difference bumps within tolerance.
 - **I8:** `Decimal` path and `float64` path agree within `1e-8` per `100` face value.
 - **I9:** Invalid input (`maturity <= settlement`, bad `frequency`, `yield <= -100% * frequency`, etc.) raises a clear typed error.
+
+---
+
+## 7. Known Limitations
+
+- **No `ACT/ACT ICMA` yet:** Only `30/360 US`, `30E/360`, `ACT/360`, `ACT/365F`, and `ACT/ACT ISDA` are currently implemented.
+- **Feb-end `30/360` handling:** Handled by period-proportional accrual (`year_fraction(a0, s) / year_fraction(a0, b0)`), and note that under `30/360 US` / `30E/360`, settling on the 30th of a 31-day month when `accrual_end` is the 31st yields `year_fraction(a0, s) == year_fraction(a0, b0)` (`accrued == coupon_amount`, `w == 0`).

@@ -32,4 +32,16 @@ class InvalidMaturityError(InvalidTermSheetError):
 
 
 class InvalidYieldError(BondEngineError):
-    """Raised when yield is at or below -100% * frequency."""
+    """Raised when yield is non-Decimal, non-finite, or at/below -frequency (-1 for zero coupon)."""
+
+
+class InvalidSettlementError(BondEngineError):
+    """Raised when settlement date is outside [issue_date, maturity_date)."""
+
+
+class PriceOutOfRangeError(BondEngineError):
+    """Raised when clean price is invalid or unachievable within the yield domain."""
+
+
+class YieldSolverError(BondEngineError):
+    """Raised when the yield solver fails to converge within the iteration limit."""

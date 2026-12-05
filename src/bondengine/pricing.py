@@ -1,0 +1,320 @@
+"""High-precision Decimal bond pricing, accrued interest, and yield-to-maturity solver."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date, datetime
+from decimal import Decimal, Overflow
+
+from bondengine.daycount import get_day_count_convention
+from bondengine.exceptions import (
+    InvalidSettlementError,
+    InvalidYieldError,
+    PriceOutOfRangeError,
+    YieldSolverError,
+)
+from bondengine.precision import decimal_context
+from bondengine.schedule import BondTermSheet, Schedule, generate_schedule
+
+_DECIMAL_ZERO = Decimal("0")
+_DECIMAL_ONE = Decimal("1")
+_DECIMAL_TWO = Decimal("2")
+_DECIMAL_HUNDRED = Decimal("100")
+_SOLVER_TOL = Decimal("1e-16")
+_SOLVER_MAX_ITER = 200
+_UPPER_YIELD_CAP = Decimal("1e9")
+
+
+@dataclass(frozen=True)
+class PriceResult:
+    """Bond valuation output in absolute monetary amount and per-100 face terms."""
+
+    settlement: date
+    yield_: Decimal
+    clean: Decimal
+    dirty: Decimal
+    accrued: Decimal
+    clean_per_100: Decimal
+    dirty_per_100: Decimal
+    accrued_per_100: Decimal
+
+
+def validate_settlement(bond: BondTermSheet, settlement: date) -> date:
+    """Ensure *settlement* is a plain date satisfying issue_date <= settlement < maturity_date."""
+    if not isinstance(settlement, date) or isinstance(settlement, datetime):
+        raise InvalidSettlementError(
+            f"settlement must be a datetime.date instance, got {type(settlement).__name__}"
+        )
+    if settlement < bond.issue_date or settlement >= bond.maturity_date:
+        raise InvalidSettlementError(
+            f"settlement ({settlement}) must satisfy issue_date ({bond.issue_date}) "
+            f"<= settlement < maturity_date ({bond.maturity_date})"
+        )
+    return settlement
+
+
+def validate_yield(bond: BondTermSheet, yield_: Decimal) -> Decimal:
+    """Ensure *yield_* is a finite Decimal strictly above the domain limit (-f or -1)."""
+    if not isinstance(yield_, Decimal) or not yield_.is_finite():
+        raise InvalidYieldError(f"yield_ must be a finite Decimal, got {yield_!r}")
+    domain_limit = Decimal(-1) if bond.frequency == 0 else Decimal(-bond.frequency)
+    if yield_ <= domain_limit:
+        raise InvalidYieldError(
+            f"yield_ ({yield_}) must be strictly greater than {domain_limit}"
+        )
+    return yield_
+
+
+def _validate_clean_price_per_100(clean_price_per_100: Decimal) -> Decimal:
+    if isinstance(clean_price_per_100, bool) or not isinstance(clean_price_per_100, (Decimal, int)):
+        raise PriceOutOfRangeError(
+            f"clean_price_per_100 must be a finite Decimal or int, got {clean_price_per_100!r}"
+        )
+    price = Decimal(clean_price_per_100) if isinstance(clean_price_per_100, int) else clean_price_per_100
+    if not price.is_finite() or price <= _DECIMAL_ZERO:
+        raise PriceOutOfRangeError(
+            f"clean_price_per_100 must be finite and > 0, got {clean_price_per_100!r}"
+        )
+    return price
+
+
+def compute_accrued_interest(
+    bond: BondTermSheet,
+    settlement: date,
+    schedule: Schedule | None = None,
+) -> Decimal:
+    """Compute accrued interest from period start to *settlement* using the bond's day count."""
+    validate_settlement(bond, settlement)
+    if bond.frequency == 0:
+        return _DECIMAL_ZERO
+
+    sched = schedule if schedule is not None else generate_schedule(bond)
+    p0 = sched.current_period(settlement)
+    if settlement == p0.accrual_start:
+        return _DECIMAL_ZERO
+
+    dc = get_day_count_convention(bond.day_count)
+    with decimal_context():
+        full_yf = dc.year_fraction(p0.accrual_start, p0.accrual_end)
+        if full_yf == _DECIMAL_ZERO:
+            return _DECIMAL_ZERO
+        accrued_yf = dc.year_fraction(p0.accrual_start, settlement)
+        return p0.coupon_amount * (accrued_yf / full_yf)
+
+
+def discounted_cash_flow_terms(
+    bond: BondTermSheet,
+    settlement: date,
+    yield_: Decimal,
+    schedule: Schedule | None = None,
+) -> tuple[int, list[tuple[Decimal, Decimal, Decimal]]]:
+    """Return (effective_frequency, list of (tau_j, total_amount_j, pv_j)) for remaining flows."""
+    validate_settlement(bond, settlement)
+    validate_yield(bond, yield_)
+    dc = get_day_count_convention(bond.day_count)
+
+    with decimal_context():
+        if bond.frequency == 0:
+            t = dc.year_fraction(settlement, bond.maturity_date)
+            base = _DECIMAL_ONE + yield_
+            df = base ** (-t)
+            pv = bond.face_value * df
+            return 1, [(t, bond.face_value, pv)]
+
+        sched = schedule if schedule is not None else generate_schedule(bond)
+        p0 = sched.current_period(settlement)
+        a0_notional = p0.notional_start
+        b0 = p0.accrual_end
+
+        denom_yf = dc.year_fraction(a0_notional, b0)
+        rem_yf = dc.year_fraction(settlement, b0)
+        w = rem_yf / denom_yf
+
+        f = bond.frequency
+        base = _DECIMAL_ONE + (yield_ / Decimal(f))
+
+        remaining_periods = [p for p in sched.periods if p.accrual_end > settlement]
+        terms: list[tuple[Decimal, Decimal, Decimal]] = []
+        for j, period in enumerate(remaining_periods):
+            tau_j = w + Decimal(j)
+            df_j = base ** (-tau_j)
+            pv_j = period.total_amount * df_j
+            terms.append((tau_j, period.total_amount, pv_j))
+        return f, terms
+
+
+def _dirty_price_and_derivative(
+    bond: BondTermSheet,
+    settlement: date,
+    yield_: Decimal,
+    schedule: Schedule,
+) -> tuple[Decimal, Decimal]:
+    """Compute (dirty_price, d(dirty_price)/dy) inside decimal_context."""
+    with decimal_context():
+        f, terms = discounted_cash_flow_terms(bond, settlement, yield_, schedule=schedule)
+        dirty = sum((pv for _, _, pv in terms), _DECIMAL_ZERO)
+        weighted_sum = sum((tau * pv for tau, _, pv in terms), _DECIMAL_ZERO)
+        base = _DECIMAL_ONE + (yield_ / Decimal(f))
+        deriv = -weighted_sum / (Decimal(f) * base)
+        return dirty, deriv
+
+
+def price_from_yield(
+    bond: BondTermSheet,
+    settlement: date,
+    yield_: Decimal,
+) -> PriceResult:
+    """Compute clean, dirty, and accrued prices (total and per 100 face) from yield."""
+    validate_settlement(bond, settlement)
+    validate_yield(bond, yield_)
+    sched = generate_schedule(bond)
+
+    with decimal_context():
+        _, terms = discounted_cash_flow_terms(bond, settlement, yield_, schedule=sched)
+        dirty = sum((pv for _, _, pv in terms), _DECIMAL_ZERO)
+        accrued = compute_accrued_interest(bond, settlement, schedule=sched)
+        clean = dirty - accrued
+        scale = _DECIMAL_HUNDRED / bond.face_value
+        return PriceResult(
+            settlement=settlement,
+            yield_=yield_,
+            clean=clean,
+            dirty=dirty,
+            accrued=accrued,
+            clean_per_100=clean * scale,
+            dirty_per_100=dirty * scale,
+            accrued_per_100=accrued * scale,
+        )
+
+
+def _bracket_yield_root(
+    bond: BondTermSheet,
+    settlement: date,
+    dirty_target: Decimal,
+    schedule: Schedule,
+) -> tuple[Decimal, Decimal, Decimal | None]:
+    """Find [lo, hi] bracketing P_dirty(y) == dirty_target, or an exact hit."""
+    domain_limit = Decimal(-1) if bond.frequency == 0 else Decimal(-bond.frequency)
+
+    with decimal_context():
+        p_zero, _ = _dirty_price_and_derivative(bond, settlement, _DECIMAL_ZERO, schedule)
+        if p_zero == dirty_target:
+            return _DECIMAL_ZERO, _DECIMAL_ZERO, _DECIMAL_ZERO
+
+        if p_zero > dirty_target:
+            lo = _DECIMAL_ZERO
+            hi = _DECIMAL_ONE
+            while True:
+                p_hi, _ = _dirty_price_and_derivative(bond, settlement, hi, schedule)
+                if p_hi == dirty_target:
+                    return hi, hi, hi
+                if p_hi < dirty_target:
+                    return lo, hi, None
+                hi *= _DECIMAL_TWO
+                if hi > _UPPER_YIELD_CAP:
+                    raise PriceOutOfRangeError(
+                        f"Target dirty price {dirty_target} is below achievable minimum at yield {_UPPER_YIELD_CAP}"
+                    )
+
+        # p_zero < dirty_target: root lies in (domain_limit, 0)
+        hi = _DECIMAL_ZERO
+        prev_fail = _DECIMAL_ZERO
+        span = abs(domain_limit)
+        delta = span * Decimal("0.5")
+        lo: Decimal | None = None
+
+        for _ in range(80):
+            candidate = domain_limit + delta
+            if candidate <= domain_limit:
+                break
+            try:
+                p_cand, _ = _dirty_price_and_derivative(bond, settlement, candidate, schedule)
+            except Overflow:
+                # Finite point below dirty_target is prev_fail; bisect (candidate, prev_fail) to avoid overflow.
+                a, b = candidate, prev_fail
+                for _ in range(80):
+                    mid = (a + b) / _DECIMAL_TWO
+                    try:
+                        p_mid, _ = _dirty_price_and_derivative(bond, settlement, mid, schedule)
+                    except Overflow:
+                        a = mid
+                        continue
+                    if p_mid == dirty_target:
+                        return mid, mid, mid
+                    if p_mid > dirty_target:
+                        lo = mid
+                        break
+                    b = mid
+                break
+
+            if p_cand == dirty_target:
+                return candidate, candidate, candidate
+            if p_cand > dirty_target:
+                lo = candidate
+                break
+            prev_fail = candidate
+            delta /= Decimal("10")
+
+        if lo is None:
+            raise PriceOutOfRangeError(
+                f"Target dirty price {dirty_target} exceeds achievable maximum in domain > {domain_limit}"
+            )
+        return lo, hi, None
+
+
+def yield_from_price(
+    bond: BondTermSheet,
+    settlement: date,
+    clean_price_per_100: Decimal,
+) -> Decimal:
+    """Solve for yield-to-maturity from clean price per 100 face using safeguarded Newton-Raphson."""
+    validate_settlement(bond, settlement)
+    clean_100 = _validate_clean_price_per_100(clean_price_per_100)
+    sched = generate_schedule(bond)
+
+    with decimal_context():
+        accrued = compute_accrued_interest(bond, settlement, schedule=sched)
+        dirty_target = (clean_100 / _DECIMAL_HUNDRED) * bond.face_value + accrued
+        if dirty_target <= _DECIMAL_ZERO:
+            raise PriceOutOfRangeError(f"Computed dirty target {dirty_target} must be positive")
+
+        lo, hi, exact = _bracket_yield_root(bond, settlement, dirty_target, sched)
+        if exact is not None:
+            return exact
+
+        y = bond.coupon_rate if lo < bond.coupon_rate < hi else (lo + hi) / _DECIMAL_TWO
+
+        for _ in range(_SOLVER_MAX_ITER):
+            try:
+                val, deriv = _dirty_price_and_derivative(bond, settlement, y, sched)
+            except Overflow:
+                y = (lo + hi) / _DECIMAL_TWO
+                continue
+
+            diff = val - dirty_target
+            if diff == _DECIMAL_ZERO:
+                return y
+            if diff > _DECIMAL_ZERO:
+                lo = y
+            else:
+                hi = y
+
+            if deriv != _DECIMAL_ZERO:
+                y_newton = y - (diff / deriv)
+            else:
+                y_newton = lo
+
+            if lo < y_newton < hi:
+                step = y_newton - y
+                y = y_newton
+                if abs(step) < _SOLVER_TOL:
+                    return y
+            else:
+                y_mid = (lo + hi) / _DECIMAL_TWO
+                y = y_mid
+                if abs(hi - lo) < _SOLVER_TOL or y_mid == lo or y_mid == hi:
+                    return y
+
+        raise YieldSolverError(
+            f"Yield solver did not converge within {_SOLVER_MAX_ITER} iterations for clean price {clean_100}"
+        )
