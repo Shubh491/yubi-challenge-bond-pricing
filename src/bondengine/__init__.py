@@ -27,11 +27,15 @@ from bondengine.exceptions import (
     PriceOutOfRangeError,
     YieldSolverError,
 )
+from bondengine.fast import BatchGrid, price_batch, risk_batch, yield_batch
 from bondengine.precision import DECIMAL_PRECISION, DECIMAL_ROUNDING, decimal_context
 from bondengine.pricing import (
+    CashFlowGrid,
     PriceResult,
+    build_grid,
     compute_accrued_interest,
     price_from_yield,
+    solve_yield_from_grid,
     yield_from_price,
 )
 from bondengine.risk import RiskResult, risk_measures
@@ -51,9 +55,11 @@ __all__ = [
     "ACT_360",
     "ACT_365F",
     "ACT_ACT_ISDA",
+    "BatchGrid",
     "BondEngineError",
     "BondTermSheet",
     "CashFlow",
+    "CashFlowGrid",
     "CouponPeriod",
     "DECIMAL_PRECISION",
     "DECIMAL_ROUNDING",
@@ -73,6 +79,7 @@ __all__ = [
     "THIRTY_E_360",
     "YieldSolverError",
     "adjust_business_day",
+    "build_grid",
     "compute_accrued_interest",
     "day_count",
     "days_in_month",
@@ -82,9 +89,13 @@ __all__ = [
     "get_day_count_convention",
     "is_business_day",
     "is_leap_year",
+    "price_batch",
     "price_from_yield",
+    "risk_batch",
     "risk_measures",
+    "solve_yield_from_grid",
     "subtract_months",
     "year_fraction",
+    "yield_batch",
     "yield_from_price",
 ]

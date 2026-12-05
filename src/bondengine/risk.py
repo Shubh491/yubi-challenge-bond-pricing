@@ -8,11 +8,11 @@ from decimal import Decimal
 
 from bondengine.precision import decimal_context
 from bondengine.pricing import (
-    discounted_cash_flow_terms,
-    validate_settlement,
+    build_grid,
+    discounted_terms_from_grid,
     validate_yield,
 )
-from bondengine.schedule import BondTermSheet, generate_schedule
+from bondengine.schedule import BondTermSheet
 
 _DECIMAL_ZERO = Decimal("0")
 _DECIMAL_ONE = Decimal("1")
@@ -37,13 +37,12 @@ def risk_measures(
     yield_: Decimal,
 ) -> RiskResult:
     """Compute Macaulay duration, modified duration, convexity, and DV01 on dirty price."""
-    validate_settlement(bond, settlement)
     validate_yield(bond, yield_)
-    sched = generate_schedule(bond)
+    grid = build_grid(bond, settlement)
 
     with decimal_context():
-        f, terms = discounted_cash_flow_terms(bond, settlement, yield_, schedule=sched)
-        f_dec = Decimal(f)
+        terms = discounted_terms_from_grid(grid, yield_)
+        f_dec = Decimal(grid.frequency_eff)
         one_plus_y_over_f = _DECIMAL_ONE + (yield_ / f_dec)
 
         dirty_price = sum((pv for _, _, pv in terms), _DECIMAL_ZERO)

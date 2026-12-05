@@ -146,7 +146,21 @@ Evaluated on dirty price $P$ using $f = \text{frequency}$ (or $f = 1$, $\tau = t
 
 ---
 
-## 6. System Invariants (`I1`–`I9`)
+## 6. Reusable Cash-Flow Grid & Vectorized Fast Path
+
+- **Source-of-Truth Policy:** The `Decimal` engine (`prec=28`, `ROUND_HALF_EVEN`) is the single source of truth for all schedule, day-count, accrued, pricing, yield-solving, and risk calculations. The NumPy `float64` module (`bondengine.fast`) is a validated fast path that must agree with the `Decimal` path within `1e-8` per `100` face value (`I8`).
+- **Yield-Independent `CashFlowGrid` (`pricing.py`):**
+  - `build_grid(bond, settlement, schedule=None) -> CashFlowGrid` performs settlement validation, schedule generation, day-count year fractions, `w`, $\tau_j$, cash-flow amounts, and accrued interest **once** per valuation/solve/risk call, rather than repeating calendar work inside solver iterations.
+  - `price_from_yield`, `yield_from_price` (`solve_yield_from_grid`), `discounted_cash_flow_terms`, and `risk_measures` all operate directly on `CashFlowGrid`.
+- **Vectorized `float64` Batch Engine (`fast.py`):**
+  - `BatchGrid.from_grids(grids)` flattens a sequence of exact `Decimal`-prepared `CashFlowGrid` objects into contiguous `float64` arrays (`tau`, `amount`, `f_eff`, `face`, `accrued`) and an `int64` `bond_index` map, retaining references to the source `CashFlowGrid` objects for fallback.
+  - `price_batch(batch, yields)` computes `pv = amount * (1 + y[idx] / f[idx]) ** (-tau)` and aggregates per-bond dirty prices via `np.bincount(idx, weights=pv, minlength=n_bonds)`, returning `(clean_per_100, dirty_per_100, accrued_per_100)`.
+  - `risk_batch(batch, yields)` evaluates `(macaulay, modified, convexity, dv01)` using the exact formulas of `risk.py` aggregated via `np.bincount`.
+  - `yield_batch(batch, clean_per_100, max_iter=100)` runs per-bond bracketing and vectorized safeguarded Newton-Raphson with bisection fallback. Any item that fails to converge within `max_iter` is resolved by the exact `Decimal` solver (`solve_yield_from_grid`), returning `(yields, converged_mask, n_fallback)`.
+
+---
+
+## 7. System Invariants (`I1`–`I9`)
 
 The full pricing engine must satisfy all of the following invariants:
 
@@ -162,7 +176,7 @@ The full pricing engine must satisfy all of the following invariants:
 
 ---
 
-## 7. Known Limitations
+## 8. Known Limitations
 
 - **No `ACT/ACT ICMA` yet:** Only `30/360 US`, `30E/360`, `ACT/360`, `ACT/365F`, and `ACT/ACT ISDA` are currently implemented.
 - **Feb-end `30/360` handling:** Handled by period-proportional accrual (`year_fraction(a0, s) / year_fraction(a0, b0)`), and note that under `30/360 US` / `30E/360`, settling on the 30th of a 31-day month when `accrual_end` is the 31st yields `year_fraction(a0, s) == year_fraction(a0, b0)` (`accrued == coupon_amount`, `w == 0`).

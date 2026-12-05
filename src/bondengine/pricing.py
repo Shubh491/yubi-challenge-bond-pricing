@@ -1,4 +1,4 @@
-"""High-precision Decimal bond pricing, accrued interest, and yield-to-maturity solver."""
+"""High-precision Decimal bond pricing, accrued interest, reusable cash-flow grid, and yield solver."""
 
 from __future__ import annotations
 
@@ -39,6 +39,19 @@ class PriceResult:
     accrued_per_100: Decimal
 
 
+@dataclass(frozen=True)
+class CashFlowGrid:
+    """Yield-independent cash-flow grid for repeated valuation, risk, and solving."""
+
+    bond_id: str
+    settlement: date
+    frequency_eff: int
+    face_value: Decimal
+    taus: tuple[Decimal, ...]
+    amounts: tuple[Decimal, ...]
+    accrued: Decimal
+
+
 def validate_settlement(bond: BondTermSheet, settlement: date) -> date:
     """Ensure *settlement* is a plain date satisfying issue_date <= settlement < maturity_date."""
     if not isinstance(settlement, date) or isinstance(settlement, datetime):
@@ -53,16 +66,22 @@ def validate_settlement(bond: BondTermSheet, settlement: date) -> date:
     return settlement
 
 
-def validate_yield(bond: BondTermSheet, yield_: Decimal) -> Decimal:
-    """Ensure *yield_* is a finite Decimal strictly above the domain limit (-f or -1)."""
+def validate_yield_for_frequency(frequency_eff: int, yield_: Decimal) -> Decimal:
+    """Ensure *yield_* is a finite Decimal strictly above -frequency_eff."""
     if not isinstance(yield_, Decimal) or not yield_.is_finite():
         raise InvalidYieldError(f"yield_ must be a finite Decimal, got {yield_!r}")
-    domain_limit = Decimal(-1) if bond.frequency == 0 else Decimal(-bond.frequency)
+    domain_limit = Decimal(-frequency_eff)
     if yield_ <= domain_limit:
         raise InvalidYieldError(
             f"yield_ ({yield_}) must be strictly greater than {domain_limit}"
         )
     return yield_
+
+
+def validate_yield(bond: BondTermSheet, yield_: Decimal) -> Decimal:
+    """Ensure *yield_* is a finite Decimal strictly above the domain limit (-f or -1)."""
+    freq_eff = 1 if bond.frequency == 0 else bond.frequency
+    return validate_yield_for_frequency(freq_eff, yield_)
 
 
 def _validate_clean_price_per_100(clean_price_per_100: Decimal) -> Decimal:
@@ -102,6 +121,73 @@ def compute_accrued_interest(
         return p0.coupon_amount * (accrued_yf / full_yf)
 
 
+def build_grid(
+    bond: BondTermSheet,
+    settlement: date,
+    schedule: Schedule | None = None,
+) -> CashFlowGrid:
+    """Build the yield-independent CashFlowGrid once for *bond* at *settlement*."""
+    validate_settlement(bond, settlement)
+    dc = get_day_count_convention(bond.day_count)
+
+    with decimal_context():
+        if bond.frequency == 0:
+            t = dc.year_fraction(settlement, bond.maturity_date)
+            return CashFlowGrid(
+                bond_id=bond.id,
+                settlement=settlement,
+                frequency_eff=1,
+                face_value=bond.face_value,
+                taus=(t,),
+                amounts=(bond.face_value,),
+                accrued=_DECIMAL_ZERO,
+            )
+
+        sched = schedule if schedule is not None else generate_schedule(bond)
+        p0 = sched.current_period(settlement)
+        a0 = p0.accrual_start
+        b0 = p0.accrual_end
+        n0 = p0.notional_start
+
+        if settlement == a0:
+            accrued = _DECIMAL_ZERO
+        else:
+            full_yf = dc.year_fraction(a0, b0)
+            if full_yf == _DECIMAL_ZERO:
+                accrued = _DECIMAL_ZERO
+            else:
+                accrued = p0.coupon_amount * (dc.year_fraction(a0, settlement) / full_yf)
+
+        w = dc.year_fraction(settlement, b0) / dc.year_fraction(n0, b0)
+        remaining_periods = [p for p in sched.periods if p.accrual_end > settlement]
+        taus = tuple(w + Decimal(j) for j in range(len(remaining_periods)))
+        amounts = tuple(p.total_amount for p in remaining_periods)
+
+        return CashFlowGrid(
+            bond_id=bond.id,
+            settlement=settlement,
+            frequency_eff=bond.frequency,
+            face_value=bond.face_value,
+            taus=taus,
+            amounts=amounts,
+            accrued=accrued,
+        )
+
+
+def discounted_terms_from_grid(
+    grid: CashFlowGrid,
+    yield_: Decimal,
+) -> list[tuple[Decimal, Decimal, Decimal]]:
+    """Evaluate (tau_j, total_amount_j, pv_j) for all remaining cash flows in *grid*."""
+    validate_yield_for_frequency(grid.frequency_eff, yield_)
+    with decimal_context():
+        base = _DECIMAL_ONE + (yield_ / Decimal(grid.frequency_eff))
+        return [
+            (tau_j, amt_j, amt_j * (base ** (-tau_j)))
+            for tau_j, amt_j in zip(grid.taus, grid.amounts)
+        ]
+
+
 def discounted_cash_flow_terms(
     bond: BondTermSheet,
     settlement: date,
@@ -109,53 +195,23 @@ def discounted_cash_flow_terms(
     schedule: Schedule | None = None,
 ) -> tuple[int, list[tuple[Decimal, Decimal, Decimal]]]:
     """Return (effective_frequency, list of (tau_j, total_amount_j, pv_j)) for remaining flows."""
-    validate_settlement(bond, settlement)
     validate_yield(bond, yield_)
-    dc = get_day_count_convention(bond.day_count)
-
-    with decimal_context():
-        if bond.frequency == 0:
-            t = dc.year_fraction(settlement, bond.maturity_date)
-            base = _DECIMAL_ONE + yield_
-            df = base ** (-t)
-            pv = bond.face_value * df
-            return 1, [(t, bond.face_value, pv)]
-
-        sched = schedule if schedule is not None else generate_schedule(bond)
-        p0 = sched.current_period(settlement)
-        a0_notional = p0.notional_start
-        b0 = p0.accrual_end
-
-        denom_yf = dc.year_fraction(a0_notional, b0)
-        rem_yf = dc.year_fraction(settlement, b0)
-        w = rem_yf / denom_yf
-
-        f = bond.frequency
-        base = _DECIMAL_ONE + (yield_ / Decimal(f))
-
-        remaining_periods = [p for p in sched.periods if p.accrual_end > settlement]
-        terms: list[tuple[Decimal, Decimal, Decimal]] = []
-        for j, period in enumerate(remaining_periods):
-            tau_j = w + Decimal(j)
-            df_j = base ** (-tau_j)
-            pv_j = period.total_amount * df_j
-            terms.append((tau_j, period.total_amount, pv_j))
-        return f, terms
+    grid = build_grid(bond, settlement, schedule=schedule)
+    return grid.frequency_eff, discounted_terms_from_grid(grid, yield_)
 
 
-def _dirty_price_and_derivative(
-    bond: BondTermSheet,
-    settlement: date,
+def _dirty_price_and_derivative_grid(
+    grid: CashFlowGrid,
     yield_: Decimal,
-    schedule: Schedule,
 ) -> tuple[Decimal, Decimal]:
-    """Compute (dirty_price, d(dirty_price)/dy) inside decimal_context."""
+    """Compute (dirty_price, d(dirty_price)/dy) from *grid* inside decimal_context."""
     with decimal_context():
-        f, terms = discounted_cash_flow_terms(bond, settlement, yield_, schedule=schedule)
+        terms = discounted_terms_from_grid(grid, yield_)
         dirty = sum((pv for _, _, pv in terms), _DECIMAL_ZERO)
         weighted_sum = sum((tau * pv for tau, _, pv in terms), _DECIMAL_ZERO)
-        base = _DECIMAL_ONE + (yield_ / Decimal(f))
-        deriv = -weighted_sum / (Decimal(f) * base)
+        f_dec = Decimal(grid.frequency_eff)
+        base = _DECIMAL_ONE + (yield_ / f_dec)
+        deriv = -weighted_sum / (f_dec * base)
         return dirty, deriv
 
 
@@ -165,39 +221,35 @@ def price_from_yield(
     yield_: Decimal,
 ) -> PriceResult:
     """Compute clean, dirty, and accrued prices (total and per 100 face) from yield."""
-    validate_settlement(bond, settlement)
     validate_yield(bond, yield_)
-    sched = generate_schedule(bond)
+    grid = build_grid(bond, settlement)
 
     with decimal_context():
-        _, terms = discounted_cash_flow_terms(bond, settlement, yield_, schedule=sched)
+        terms = discounted_terms_from_grid(grid, yield_)
         dirty = sum((pv for _, _, pv in terms), _DECIMAL_ZERO)
-        accrued = compute_accrued_interest(bond, settlement, schedule=sched)
-        clean = dirty - accrued
-        scale = _DECIMAL_HUNDRED / bond.face_value
+        clean = dirty - grid.accrued
+        scale = _DECIMAL_HUNDRED / grid.face_value
         return PriceResult(
             settlement=settlement,
             yield_=yield_,
             clean=clean,
             dirty=dirty,
-            accrued=accrued,
+            accrued=grid.accrued,
             clean_per_100=clean * scale,
             dirty_per_100=dirty * scale,
-            accrued_per_100=accrued * scale,
+            accrued_per_100=grid.accrued * scale,
         )
 
 
-def _bracket_yield_root(
-    bond: BondTermSheet,
-    settlement: date,
+def _bracket_yield_root_grid(
+    grid: CashFlowGrid,
     dirty_target: Decimal,
-    schedule: Schedule,
 ) -> tuple[Decimal, Decimal, Decimal | None]:
-    """Find [lo, hi] bracketing P_dirty(y) == dirty_target, or an exact hit."""
-    domain_limit = Decimal(-1) if bond.frequency == 0 else Decimal(-bond.frequency)
+    """Find [lo, hi] bracketing P_dirty(y) == dirty_target on *grid*, or an exact hit."""
+    domain_limit = Decimal(-grid.frequency_eff)
 
     with decimal_context():
-        p_zero, _ = _dirty_price_and_derivative(bond, settlement, _DECIMAL_ZERO, schedule)
+        p_zero, _ = _dirty_price_and_derivative_grid(grid, _DECIMAL_ZERO)
         if p_zero == dirty_target:
             return _DECIMAL_ZERO, _DECIMAL_ZERO, _DECIMAL_ZERO
 
@@ -205,7 +257,7 @@ def _bracket_yield_root(
             lo = _DECIMAL_ZERO
             hi = _DECIMAL_ONE
             while True:
-                p_hi, _ = _dirty_price_and_derivative(bond, settlement, hi, schedule)
+                p_hi, _ = _dirty_price_and_derivative_grid(grid, hi)
                 if p_hi == dirty_target:
                     return hi, hi, hi
                 if p_hi < dirty_target:
@@ -228,14 +280,13 @@ def _bracket_yield_root(
             if candidate <= domain_limit:
                 break
             try:
-                p_cand, _ = _dirty_price_and_derivative(bond, settlement, candidate, schedule)
+                p_cand, _ = _dirty_price_and_derivative_grid(grid, candidate)
             except Overflow:
-                # Finite point below dirty_target is prev_fail; bisect (candidate, prev_fail) to avoid overflow.
                 a, b = candidate, prev_fail
                 for _ in range(80):
                     mid = (a + b) / _DECIMAL_TWO
                     try:
-                        p_mid, _ = _dirty_price_and_derivative(bond, settlement, mid, schedule)
+                        p_mid, _ = _dirty_price_and_derivative_grid(grid, mid)
                     except Overflow:
                         a = mid
                         continue
@@ -262,31 +313,31 @@ def _bracket_yield_root(
         return lo, hi, None
 
 
-def yield_from_price(
-    bond: BondTermSheet,
-    settlement: date,
+def solve_yield_from_grid(
+    grid: CashFlowGrid,
     clean_price_per_100: Decimal,
+    initial_guess: Decimal | None = None,
 ) -> Decimal:
-    """Solve for yield-to-maturity from clean price per 100 face using safeguarded Newton-Raphson."""
-    validate_settlement(bond, settlement)
+    """Solve for yield-to-maturity on a prebuilt *grid* using safeguarded Newton-Raphson."""
     clean_100 = _validate_clean_price_per_100(clean_price_per_100)
-    sched = generate_schedule(bond)
 
     with decimal_context():
-        accrued = compute_accrued_interest(bond, settlement, schedule=sched)
-        dirty_target = (clean_100 / _DECIMAL_HUNDRED) * bond.face_value + accrued
+        dirty_target = (clean_100 / _DECIMAL_HUNDRED) * grid.face_value + grid.accrued
         if dirty_target <= _DECIMAL_ZERO:
             raise PriceOutOfRangeError(f"Computed dirty target {dirty_target} must be positive")
 
-        lo, hi, exact = _bracket_yield_root(bond, settlement, dirty_target, sched)
+        lo, hi, exact = _bracket_yield_root_grid(grid, dirty_target)
         if exact is not None:
             return exact
 
-        y = bond.coupon_rate if lo < bond.coupon_rate < hi else (lo + hi) / _DECIMAL_TWO
+        if initial_guess is not None and lo < initial_guess < hi:
+            y = initial_guess
+        else:
+            y = (lo + hi) / _DECIMAL_TWO
 
         for _ in range(_SOLVER_MAX_ITER):
             try:
-                val, deriv = _dirty_price_and_derivative(bond, settlement, y, sched)
+                val, deriv = _dirty_price_and_derivative_grid(grid, y)
             except Overflow:
                 y = (lo + hi) / _DECIMAL_TWO
                 continue
@@ -318,3 +369,14 @@ def yield_from_price(
         raise YieldSolverError(
             f"Yield solver did not converge within {_SOLVER_MAX_ITER} iterations for clean price {clean_100}"
         )
+
+
+def yield_from_price(
+    bond: BondTermSheet,
+    settlement: date,
+    clean_price_per_100: Decimal,
+) -> Decimal:
+    """Solve for yield-to-maturity from clean price per 100 face using safeguarded Newton-Raphson."""
+    clean_100 = _validate_clean_price_per_100(clean_price_per_100)
+    grid = build_grid(bond, settlement)
+    return solve_yield_from_grid(grid, clean_100, initial_guess=bond.coupon_rate)
