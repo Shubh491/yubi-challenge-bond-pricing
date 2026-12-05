@@ -7,7 +7,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from bondengine.daycount import day_count
+from bondengine.daycount import day_count, year_fraction
 from bondengine.exceptions import (
     BondEngineError,
     InvalidBusinessDayConventionError,
@@ -16,6 +16,7 @@ from bondengine.exceptions import (
     InvalidMaturityError,
     InvalidTermSheetError,
 )
+from bondengine.precision import decimal_context
 from bondengine.schedule import (
     BondTermSheet,
     CashFlow,
@@ -275,9 +276,12 @@ class TestSettlementOnCouponDate:
         assert day_count(period.accrual_start, settlement, bond.day_count) == 0
 
         remaining = sched.remaining_cash_flows(settlement)
+        with decimal_context():
+            c1 = Decimal("1000") * Decimal("0.06") * (Decimal(181) / Decimal(365))
+            c2 = Decimal("1000") + Decimal("1000") * Decimal("0.06") * (Decimal(184) / Decimal(365))
         assert remaining == (
-            CashFlow(date(2025, 7, 15), Decimal("30")),
-            CashFlow(date(2026, 1, 15), Decimal("1030")),
+            CashFlow(date(2025, 7, 15), c1),
+            CashFlow(date(2026, 1, 15), c2),
         )
 
     def test_settlement_on_issue_date_includes_all_cash_flows(self) -> None:
@@ -353,3 +357,136 @@ class TestScheduleProperties:
         last_period = sched.periods[-1]
         assert sched.cash_flows[-1].amount == bond.face_value + last_period.coupon_amount
         assert sched.cash_flows[-1].date == pay_dates[-1]
+
+
+class TestEndOfMonthRoll:
+    def test_eom_true_maturity_feb_28_rolls_to_month_ends(self) -> None:
+        bond = _make_bond(
+            frequency=2,
+            issue_date=date(2028, 1, 15),
+            maturity_date=date(2030, 2, 28),
+            end_of_month=True,
+        )
+        sched = generate_schedule(bond)
+        assert sched.unadjusted_dates == (
+            date(2028, 2, 29),
+            date(2028, 8, 31),
+            date(2029, 2, 28),
+            date(2029, 8, 31),
+            date(2030, 2, 28),
+        )
+
+    def test_eom_true_maturity_apr_30_with_stub(self) -> None:
+        bond = _make_bond(
+            frequency=2,
+            issue_date=date(2029, 1, 15),
+            maturity_date=date(2030, 4, 30),
+            end_of_month=True,
+        )
+        sched = generate_schedule(bond)
+        assert sched.unadjusted_dates == (
+            date(2029, 4, 30),
+            date(2029, 10, 31),
+            date(2030, 4, 30),
+        )
+        assert sched.periods[0].is_stub is True
+
+    def test_eom_false_maturity_apr_30_clamps_day_30(self) -> None:
+        bond = _make_bond(
+            frequency=2,
+            issue_date=date(2029, 1, 15),
+            maturity_date=date(2030, 4, 30),
+            end_of_month=False,
+        )
+        sched = generate_schedule(bond)
+        assert sched.unadjusted_dates == (
+            date(2029, 4, 30),
+            date(2029, 10, 30),
+            date(2030, 4, 30),
+        )
+
+    def test_non_month_end_maturity_unaffected_by_eom_flag(self) -> None:
+        bond_true = _make_bond(
+            frequency=2,
+            issue_date=date(2028, 1, 15),
+            maturity_date=date(2030, 4, 15),
+            end_of_month=True,
+        )
+        bond_false = _make_bond(
+            frequency=2,
+            issue_date=date(2028, 1, 15),
+            maturity_date=date(2030, 4, 15),
+            end_of_month=False,
+        )
+        assert generate_schedule(bond_true) == generate_schedule(bond_false)
+
+
+class TestDayCountConsistentCoupons:
+    def test_act_365f_semiannual_181_day_coupon(self) -> None:
+        bond = _make_bond(
+            face_value=Decimal("100"),
+            coupon_rate=Decimal("0.06"),
+            frequency=2,
+            issue_date=date(2029, 2, 28),
+            maturity_date=date(2030, 2, 28),
+            day_count="ACT/365F",
+            end_of_month=True,
+        )
+        sched = generate_schedule(bond)
+        target_period = sched.periods[-1]
+        assert target_period.accrual_start == date(2029, 8, 31)
+        assert target_period.accrual_end == date(2030, 2, 28)
+        assert day_count(target_period.accrual_start, target_period.accrual_end, "ACT/365F") == 181
+        with decimal_context():
+            expected = Decimal(100) * Decimal("0.06") * Decimal(181) / Decimal(365)
+        assert target_period.coupon_amount == expected
+
+    def test_thirty_360_us_semiannual_regular_coupon_exact_3(self) -> None:
+        bond = _make_bond(
+            face_value=Decimal("100"),
+            coupon_rate=Decimal("0.06"),
+            frequency=2,
+            issue_date=date(2028, 2, 29),
+            maturity_date=date(2030, 2, 28),
+            day_count="30/360 US",
+            end_of_month=True,
+        )
+        sched = generate_schedule(bond)
+        assert all(not p.is_stub for p in sched.periods)
+        assert all(p.coupon_amount == Decimal("3") for p in sched.periods)
+
+    @given(
+        issue=st.dates(min_value=date(2010, 1, 1), max_value=date(2035, 12, 31)),
+        term_days=st.integers(min_value=1, max_value=1825),
+        frequency=st.sampled_from([1, 2, 4, 12]),
+        day_count_name=st.sampled_from(["ACT/360", "ACT/365F", "ACT/ACT ISDA"]),
+        end_of_month=st.booleans(),
+    )
+    @settings(max_examples=150, derandomize=True)
+    def test_act_conventions_coupon_equals_face_rate_year_fraction(
+        self,
+        issue: date,
+        term_days: int,
+        frequency: int,
+        day_count_name: str,
+        end_of_month: bool,
+    ) -> None:
+        from datetime import timedelta
+
+        maturity = issue + timedelta(days=term_days)
+        bond = BondTermSheet(
+            id="ACT-COUPON-PROP",
+            face_value=Decimal("1000"),
+            coupon_rate=Decimal("0.055"),
+            frequency=frequency,
+            issue_date=issue,
+            maturity_date=maturity,
+            day_count=day_count_name,
+            end_of_month=end_of_month,
+        )
+        sched = generate_schedule(bond)
+        with decimal_context():
+            for period in sched.periods:
+                yf = year_fraction(period.accrual_start, period.accrual_end, day_count_name)
+                expected = bond.face_value * bond.coupon_rate * yf
+                assert period.coupon_amount == expected

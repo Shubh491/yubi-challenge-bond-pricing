@@ -26,6 +26,7 @@ A bond term sheet contains:
 | `day_count` | `str` | One of `"30/360 US"`, `"30E/360"`, `"ACT/360"`, `"ACT/365F"`, `"ACT/ACT ISDA"` |
 | `business_day_convention` | `str` | One of `"none"`, `"following"`, `"modified_following"` |
 | `holidays` | `Collection[datetime.date]` | Non-business calendar holidays (weekends Saturday/Sunday are always non-business days) |
+| `end_of_month` | `bool` | Default `True`. When `True` and `maturity_date` is the last day of its month, backward-rolled coupon dates snap to the last day of their month |
 
 Invalid inputs raise clear, typed exceptions inheriting from `BondEngineError` (and `ValueError` where appropriate for domain validation).
 
@@ -85,17 +86,20 @@ A date $d$ is a business day iff `d.weekday() < 5` (Monday–Friday) and `d not 
 
 Business-day conventions are applied to **payment dates only**. Unadjusted accrual dates do not shift.
 
-### 4.2 Backward Generation & Stubs
+### 4.2 Backward Generation, End-of-Month Roll, Stubs, and Day-Count-Consistent Coupons
 - **Zero Coupon (`frequency == 0`):** Requires `coupon_rate == 0`. Emits a single cash flow `(adjust(maturity_date), face_value)`.
 - **Coupon-Bearing (`frequency in {1, 2, 4, 12}`):**
   1. Let `step_months = 12 // frequency`.
-  2. Anchor at `maturity_date` and step backward by `k * step_months` months (`k = 0, 1, 2, ...`), clamping the day of month to the last day of the target month (`min(maturity_date.day, days_in_month)`). Anchoring every step to `maturity_date` prevents month-end drift (e.g. `Mar 31 -> Feb 28/29 -> Jan 31`, `Feb 29 -> Feb 28 -> Feb 29`).
-  3. Stop when the stepped date `d_k <= issue_date`.
-  4. Let `prev_regular = d_k` (the stepped date at or immediately before `issue_date`). The unadjusted coupon boundaries are `[issue_date, d_{k-1}, ..., d_1, maturity_date]`.
-  5. Regular coupon amount: `regular_coupon = face_value * (coupon_rate / Decimal(frequency))`.
-  6. If `issue_date > prev_regular` (short first stub), the first period coupon is pro-rated using the bond's day-count convention:
-     $$\text{first\_coupon} = \text{regular\_coupon} \times \frac{\text{year\_fraction}(\text{issue\_date}, u_1)}{\text{year\_fraction}(\text{prev\_regular}, u_1)}$$
-     where $u_1$ is the first unadjusted coupon date after `issue_date`.
+  2. Anchor at `maturity_date` and step backward by `k * step_months` months (`k = 0, 1, 2, ...`), clamping the day of month to the last day of the target month (`min(maturity_date.day, days_in_month)`). Anchoring every step to `maturity_date` prevents month-end drift.
+  3. **End-of-Month (EOM) Roll:** If `end_of_month` is `True` and `maturity_date` is the last day of its month, move each backward-rolled coupon date to the last day of its target month immediately after stepping backward (e.g., `2030-02-28` rolls back to `2029-08-31`, `2029-02-28`, `2028-08-31`, `2028-02-29`). When `end_of_month` is `False` (or `maturity_date` is not month-end), keep simple day clamping.
+  4. Stop when the stepped date `d_k <= issue_date`.
+  5. Let `prev_regular = d_k` (the stepped date at or immediately before `issue_date`). The unadjusted coupon boundaries are `[issue_date, d_{k-1}, ..., d_1, maturity_date]`. If `issue_date > prev_regular`, the first period `[issue_date, d_{k-1}]` is a short first stub.
+  6. **Coupon Amounts Consistent with Day Count:**
+     - **`30/360 US` and `30E/360`:**
+       - Regular period: `coupon = face_value * (coupon_rate / Decimal(frequency))`
+       - Stub period: `coupon = face_value * coupon_rate * year_fraction(accrual_start, accrual_end)`
+     - **`ACT/360`, `ACT/365F`, `ACT/ACT ISDA`:**
+       - Every period (regular and stub): `coupon = face_value * coupon_rate * year_fraction(accrual_start, accrual_end)`, where for a regular period `accrual_start` is the previous unadjusted accrual end date.
   7. Each cash flow is `(adjust(u_i), coupon_i)` for $i = 1, \dots, n-1$, and the final cash flow at maturity is `(adjust(maturity_date), face_value + coupon_n)`.
 
 ---

@@ -94,6 +94,7 @@ class BondTermSheet:
     day_count: str
     business_day_convention: str = "none"
     holidays: Collection[date] = field(default_factory=frozenset)
+    end_of_month: bool = True
 
     def __post_init__(self) -> None:
         if not isinstance(self.id, str) or not self.id.strip():
@@ -135,6 +136,11 @@ class BondTermSheet:
         normalized_holidays = frozenset(_validate_plain_date(h, "holiday") for h in self.holidays)
         object.__setattr__(self, "holidays", normalized_holidays)
 
+        if not isinstance(self.end_of_month, bool):
+            raise InvalidTermSheetError(
+                f"end_of_month must be a bool, got {type(self.end_of_month).__name__}"
+            )
+
 
 @dataclass(frozen=True)
 class CouponPeriod:
@@ -143,6 +149,7 @@ class CouponPeriod:
     accrual_start: date
     accrual_end: date
     payment_date: date
+    year_fraction: Decimal
     coupon_amount: Decimal
     principal_amount: Decimal
     total_amount: Decimal
@@ -196,18 +203,29 @@ class Schedule:
         )
 
 
+def _is_end_of_month(d: date) -> bool:
+    return d.day == days_in_month(d.year, d.month)
+
+
+def _move_to_end_of_month(d: date) -> date:
+    return date(d.year, d.month, days_in_month(d.year, d.month))
+
+
 def generate_schedule(bond: BondTermSheet) -> Schedule:
     """Generate backward-rolled coupon schedule and cash flows from *bond* term sheet."""
     holidays = bond.holidays
     convention = bond.business_day_convention
+    dc = get_day_count_convention(bond.day_count)
 
     if bond.frequency == 0:
         pay_date = adjust_business_day(bond.maturity_date, convention, holidays)
         zero = Decimal(0)
+        period_yf = dc.year_fraction(bond.issue_date, bond.maturity_date)
         period = CouponPeriod(
             accrual_start=bond.issue_date,
             accrual_end=bond.maturity_date,
             payment_date=pay_date,
+            year_fraction=period_yf,
             coupon_amount=zero,
             principal_amount=bond.face_value,
             total_amount=bond.face_value,
@@ -226,13 +244,15 @@ def generate_schedule(bond: BondTermSheet) -> Schedule:
         )
 
     step_months = 12 // bond.frequency
-    dc = get_day_count_convention(bond.day_count)
+    apply_eom = bond.end_of_month and _is_end_of_month(bond.maturity_date)
 
-    # Step backward from maturity_date to prevent month-end drift.
+    # Step backward from maturity_date to prevent month-end drift; apply EOM roll when enabled.
     backward_dates: list[date] = [bond.maturity_date]
     step = 1
     while True:
         candidate = subtract_months(bond.maturity_date, step * step_months)
+        if apply_eom:
+            candidate = _move_to_end_of_month(candidate)
         if candidate <= bond.issue_date:
             prev_regular = candidate
             break
@@ -241,6 +261,7 @@ def generate_schedule(bond: BondTermSheet) -> Schedule:
 
     coupon_end_dates = list(reversed(backward_dates))
     is_first_stub = bond.issue_date > prev_regular
+    is_thirty_360 = bond.day_count in ("30/360 US", "30E/360")
 
     with decimal_context():
         regular_coupon = bond.face_value * (bond.coupon_rate / Decimal(bond.frequency))
@@ -254,13 +275,12 @@ def generate_schedule(bond: BondTermSheet) -> Schedule:
         for idx, accrual_end in enumerate(coupon_end_dates):
             is_stub = idx == 0 and is_first_stub
             notional_start = prev_regular if is_stub else accrual_start
+            period_yf = dc.year_fraction(accrual_start, accrual_end)
 
-            if is_stub:
-                stub_yf = dc.year_fraction(accrual_start, accrual_end)
-                full_yf = dc.year_fraction(prev_regular, accrual_end)
-                coupon_amt = regular_coupon * (stub_yf / full_yf)
-            else:
+            if is_thirty_360 and not is_stub:
                 coupon_amt = regular_coupon
+            else:
+                coupon_amt = bond.face_value * bond.coupon_rate * period_yf
 
             principal_amt = bond.face_value if idx == last_idx else Decimal(0)
             total_amt = principal_amt + coupon_amt
@@ -271,6 +291,7 @@ def generate_schedule(bond: BondTermSheet) -> Schedule:
                     accrual_start=accrual_start,
                     accrual_end=accrual_end,
                     payment_date=pay_date,
+                    year_fraction=period_yf,
                     coupon_amount=coupon_amt,
                     principal_amount=principal_amt,
                     total_amount=total_amt,
